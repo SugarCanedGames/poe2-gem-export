@@ -52,14 +52,20 @@ jobs:
           poetry config virtualenvs.in-project true --local
           poetry install
 
-      # Patch 1.0.0 added stat text rules (such as soul_entrapment_soul_name)
-      # that PyPoE doesn't know yet, and PyPoE stops on the first one it meets.
-      # This makes it skip unknown rules with a warning instead. Only the stat
-      # lines that use those rules are affected.
-      - name: Let PyPoE skip text rules it doesn't know yet
+      # Two small changes to the runner's copy of PyPoE (the wiki team's repo is
+      # not touched):
+      # 1. Patch 1.0.0 added stat text rules (such as soul_entrapment_soul_name)
+      #    that PyPoE doesn't know yet, and PyPoE stops on the first one it
+      #    meets. It now skips unknown rules with a warning instead. Only stat
+      #    lines that use those rules are affected.
+      # 2. The item exporter leaves out every active skill gem ("Skills are not
+      #    supported 100% yet"). It is switched back on for active skill gems so
+      #    the gem's {{Item}} page, skill data included, can be exported.
+      - name: Patch PyPoE for this export
         run: |
           python - <<'EOF'
-          import pathlib, re, sys
+          import pathlib, re
+
           p = pathlib.Path("PyPoE/poe/file/translations.py")
           s = p.read_text(encoding="utf-8")
           pattern = re.compile(
@@ -73,7 +79,18 @@ jobs:
               p.write_text(s, encoding="utf-8")
               print("Patched: unknown text rules now give a warning instead of stopping the export.")
           else:
-              print("Nothing to patch: this part of PyPoE has changed and may already handle it.")
+              print("Text rules: nothing to patch, this part of PyPoE has changed.")
+
+          p = pathlib.Path("PyPoE/cli/exporter/poe2wiki/parsers/item.py")
+          s = p.read_text(encoding="utf-8")
+          s, count = re.subn(
+              r'(# Skills are not supported 100% yet\n)[ \t]*"Active Skill Gem",\n', r"\1", s, count=1
+          )
+          if count:
+              p.write_text(s, encoding="utf-8")
+              print("Patched: the item exporter now includes active skill gems.")
+          else:
+              print("Skill gems: nothing to patch, this part of PyPoE has changed.")
           EOF
 
       - name: Update the PoE2 data schema
@@ -90,13 +107,24 @@ jobs:
 
       # With no game install on the runner, PyPoE asks GGG's PoE2 patch server
       # where the current game files are and downloads what it needs from there.
+      # Two exports run:
+      # - the item export gives the full gem page ({{Item ...}}), the format
+      #   the wiki uses for gem pages;
+      # - the skill export gives the skill data alone ({{Skill ...}}), as a
+      #   backup and a cross-check.
       - name: Export the gem page
         run: |
           set -o pipefail
-          poetry run pypoe_exporter poe2wiki items item name "$GEM_NAME" --print --write 2>&1 | tee "$RUNNER_TEMP/export.log"
+          status=0
+          poetry run pypoe_exporter poe2wiki items item name "$GEM_NAME" --print --write 2>&1 \
+            | tee "$RUNNER_TEMP/item-export.log" || status=1
+          poetry run pypoe_exporter poe2wiki skill by_name "$GEM_NAME" --allow-skill-gems --print --write 2>&1 \
+            | tee "$RUNNER_TEMP/skill-export.log" || status=1
           ls -la "$GITHUB_WORKSPACE/export-out"
+          exit $status
 
       - name: Upload the page
+        if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
           name: poe2-wiki-export
@@ -104,18 +132,20 @@ jobs:
           if-no-files-found: error
 
       # Step logs are only visible to signed-in users, but annotations and the
-      # run summary show on the run page for anyone, so the error ends up there too.
+      # run summary show on the run page for anyone, so errors end up there too.
       - name: Report the error
         if: failure()
         run: |
-          log="$RUNNER_TEMP/export.log"
-          [ -f "$log" ] || exit 0
           clean() { sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r//g'; }
-          msg=$(tail -n 40 "$log" | clean | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-          echo "::error title=Export failed (last 40 lines of the log)::${msg}"
-          {
-            echo '### Export failed'
-            echo '```'
-            tail -n 80 "$log" | clean
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          for name in item skill; do
+            log="$RUNNER_TEMP/$name-export.log"
+            [ -f "$log" ] || continue
+            msg=$(tail -n 30 "$log" | clean | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=$name export (last 30 lines of its log)::${msg}"
+            {
+              echo "### $name export log (last 80 lines)"
+              echo '```'
+              tail -n 80 "$log" | clean
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
