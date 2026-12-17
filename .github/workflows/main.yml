@@ -36,13 +36,13 @@ jobs:
       GEM_NAME: ${{ inputs.gem_name }}
     steps:
       - name: Check out PyPoE
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: Project-Path-of-Exile-Wiki/PyPoE
           ref: ${{ inputs.pypoe_ref }}
 
       - name: Install Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
@@ -68,12 +68,30 @@ jobs:
       # where the current game files are and downloads what it needs from there.
       - name: Export the gem page
         run: |
-          poetry run pypoe_exporter poe2wiki items item name "$GEM_NAME" --print --write
+          set -o pipefail
+          poetry run pypoe_exporter poe2wiki items item name "$GEM_NAME" --print --write 2>&1 | tee "$RUNNER_TEMP/export.log"
           ls -la "$GITHUB_WORKSPACE/export-out"
 
       - name: Upload the page
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: poe2-wiki-export
           path: export-out/
           if-no-files-found: error
+
+      # Step logs are only visible to signed-in users, but annotations and the
+      # run summary show on the run page for anyone, so the error ends up there too.
+      - name: Report the error
+        if: failure()
+        run: |
+          log="$RUNNER_TEMP/export.log"
+          [ -f "$log" ] || exit 0
+          clean() { sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r//g'; }
+          msg=$(tail -n 40 "$log" | clean | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Export failed (last 40 lines of the log)::${msg}"
+          {
+            echo '### Export failed'
+            echo '```'
+            tail -n 80 "$log" | clean
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
