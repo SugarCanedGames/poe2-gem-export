@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       gem_name:
-        description: "Gem name exactly as it appears in game"
+        description: "Gem or granted skill name exactly as it appears in game"
         required: true
         default: "Soul Extraction"
       update_schema:
@@ -36,13 +36,13 @@ jobs:
       GEM_NAME: ${{ inputs.gem_name }}
     steps:
       - name: Check out PyPoE
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: Project-Path-of-Exile-Wiki/PyPoE
           ref: ${{ inputs.pypoe_ref }}
 
       - name: Install Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
@@ -51,6 +51,65 @@ jobs:
           pip install poetry
           poetry config virtualenvs.in-project true --local
           poetry install
+
+      # Two small changes to the runner's copy of PyPoE (the wiki team's repo is
+      # not touched):
+      # 1. Patch 1.0.0 added stat text rules (such as soul_entrapment_soul_name)
+      #    that PyPoE doesn't know yet, and PyPoE stops on the first one it
+      #    meets. It now skips unknown rules with a warning instead. Only stat
+      #    lines that use those rules are affected.
+      # 2. The item exporter leaves out every active skill gem ("Skills are not
+      #    supported 100% yet"). It is switched back on for active skill gems so
+      #    the gem's {{Item}} page, skill data included, can be exported.
+      # 3. Items on PyPoE's skip list (such as Soulrend, granted by Rending
+      #    Staff) are exported anyway when you ask for them by name.
+      # 4. Skills with a second set of stats (such as a projectile hit plus a
+      #    damage over time debuff) were skipped entirely. Their main set of
+      #    stats is now exported; the second set has to be added by hand, the
+      #    way the wiki's Essence Drain page does it.
+      - name: Patch PyPoE for this export
+        run: |
+          python - <<'EOF'
+          import pathlib, re
+
+          p = pathlib.Path("PyPoE/poe/file/translations.py")
+          s = p.read_text(encoding="utf-8")
+          pattern = re.compile(
+              r"raise TypeError\(\s*"
+              r"f'Encountered unrecognized quantifier \"\{partial\}\" while '\s*"
+              r"\"reading translation file\. Add in PyPoE/poe/translations\.py\.\"\s*\)"
+          )
+          new = "warnings.warn(f'Skipping unrecognized quantifier \"{partial}\"', TranslationWarning)"
+          s, count = pattern.subn(lambda m: new, s, count=1)
+          if count:
+              p.write_text(s, encoding="utf-8")
+              print("Patched: unknown text rules now give a warning instead of stopping the export.")
+          else:
+              print("Text rules: nothing to patch, this part of PyPoE has changed.")
+
+          p = pathlib.Path("PyPoE/cli/exporter/poe2wiki/parsers/item.py")
+          s = p.read_text(encoding="utf-8")
+          s, count = re.subn(
+              r'(# Skills are not supported 100% yet\n)[ \t]*"Active Skill Gem",\n', r"\1", s, count=1
+          )
+          if count:
+              print("Patched: the item exporter now includes active skill gems.")
+          else:
+              print("Skill gems: nothing to patch, this part of PyPoE has changed.")
+
+          s, count = re.subn(
+              r"items = \[\s*base_item_type for base_item_type in items if not self\._in_skip_list\(base_item_type\)\s*\]",
+              "items = list(items)", s, count=1,
+          )
+          print("Patched: items asked for by name are exported even if PyPoE skips them."
+                if count else "Skip list: nothing to patch, this part of PyPoE has changed.")
+
+          s, count = re.subn(r'if ge\["AdditionalStatSets"\] or additional:', "if False:", s, count=1)
+          print("Patched: skills with a second set of stats export their main set."
+                if count else "Stat sets: nothing to patch, this part of PyPoE has changed.")
+
+          p.write_text(s, encoding="utf-8")
+          EOF
 
       - name: Update the PoE2 data schema
         if: ${{ inputs.update_schema }}
@@ -66,14 +125,60 @@ jobs:
 
       # With no game install on the runner, PyPoE asks GGG's PoE2 patch server
       # where the current game files are and downloads what it needs from there.
+      # The item export gives the full gem page ({{Item ...}}), skill data
+      # included, in the format the wiki uses for gem pages.
       - name: Export the gem page
+        id: export
         run: |
-          poetry run pypoe_exporter poe2wiki items item name "$GEM_NAME" --print --write
+          set -o pipefail
+          poetry run pypoe_exporter poe2wiki items item name "$GEM_NAME" --print --write 2>&1 \
+            | tee "$RUNNER_TEMP/item-export.log"
           ls -la "$GITHUB_WORKSPACE/export-out"
 
+          src=$(find "$GITHUB_WORKSPACE/export-out" -maxdepth 1 -name '*.txt' | head -n 1)
+          if [ -z "$src" ]; then
+            echo "::error title=No page was exported::PyPoE finished but wrote no page. Check the gem name, and the log above."
+            exit 1
+          fi
+
+          # Plain file name for the download, e.g. "Soulrend wiki.txt".
+          safe=$(printf '%s' "$GEM_NAME" | tr -c 'A-Za-z0-9 ._-' '_')
+          mkdir -p "$GITHUB_WORKSPACE/page"
+          page="$GITHUB_WORKSPACE/page/$safe wiki.txt"
+          cp "$src" "$page"
+          echo "file=$page" >> "$GITHUB_OUTPUT"
+
+          # Also show the page on the run's summary, ready to copy.
+          {
+            echo "### $GEM_NAME"
+            echo "Copy the page below, or download \"$safe wiki.txt\" from the Artifacts list."
+            echo '````'
+            cat "$page"
+            echo
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # archive: false uploads the page as a plain .txt file instead of a zip.
       - name: Upload the page
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: poe2-wiki-export
-          path: export-out/
+          path: ${{ steps.export.outputs.file }}
+          archive: false
           if-no-files-found: error
+
+      # Step logs are only visible to signed-in users, but annotations and the
+      # run summary show on the run page for anyone, so errors end up there too.
+      - name: Report the error
+        if: failure()
+        run: |
+          log="$RUNNER_TEMP/item-export.log"
+          [ -f "$log" ] || exit 0
+          clean() { sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r//g'; }
+          msg=$(tail -n 40 "$log" | clean | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Export failed (last 40 lines of the log)::${msg}"
+          {
+            echo '### Export failed (last 80 lines of the log)'
+            echo '```'
+            tail -n 80 "$log" | clean
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
