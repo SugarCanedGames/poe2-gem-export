@@ -1,0 +1,79 @@
+# Exports one Path of Exile 2 skill gem page in poe2wiki.net format, using the
+# wiki team's PyPoE exporter. Nothing is posted to the wiki: the finished page
+# is printed in the run log and saved as a downloadable artifact.
+#
+# Put this file in any GitHub repository you own at
+#   .github/workflows/poe2-gem-export.yml
+# then open the repository's Actions tab, pick "PoE2 gem wiki export",
+# click "Run workflow" and enter the gem name.
+
+name: PoE2 gem wiki export
+
+on:
+  workflow_dispatch:
+    inputs:
+      gem_name:
+        description: "Gem name exactly as it appears in game"
+        required: true
+        default: "Soul Extraction"
+      update_schema:
+        description: "Pull the newest PoE2 data schema first (turn off if this step fails)"
+        type: boolean
+        default: true
+      pypoe_ref:
+        description: "Branch of Project-Path-of-Exile-Wiki/PyPoE to use"
+        required: true
+        default: "dev"
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GEM_NAME: ${{ inputs.gem_name }}
+    steps:
+      - name: Check out PyPoE
+        uses: actions/checkout@v4
+        with:
+          repository: Project-Path-of-Exile-Wiki/PyPoE
+          ref: ${{ inputs.pypoe_ref }}
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Poetry and PyPoE
+        run: |
+          pip install poetry
+          poetry config virtualenvs.in-project true --local
+          poetry install
+
+      - name: Update the PoE2 data schema
+        if: ${{ inputs.update_schema }}
+        run: poetry run pypoe_schema_import --poe2 -a poe2
+
+      - name: Configure the exporter for PoE2
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/export-out" "$GITHUB_WORKSPACE/export-tmp"
+          poetry run pypoe_exporter config set version POE2
+          poetry run pypoe_exporter config set out_dir "$GITHUB_WORKSPACE/export-out"
+          poetry run pypoe_exporter config set temp_dir "$GITHUB_WORKSPACE/export-tmp"
+          poetry run pypoe_exporter setup perform
+
+      # With no game install on the runner, PyPoE asks GGG's PoE2 patch server
+      # where the current game files are and downloads what it needs from there.
+      - name: Export the gem page
+        run: |
+          poetry run pypoe_exporter poe2wiki items item name "$GEM_NAME" --print --write
+          ls -la "$GITHUB_WORKSPACE/export-out"
+
+      - name: Upload the page
+        uses: actions/upload-artifact@v4
+        with:
+          name: poe2-wiki-export
+          path: export-out/
+          if-no-files-found: error
