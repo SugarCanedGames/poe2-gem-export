@@ -52,6 +52,30 @@ jobs:
           poetry config virtualenvs.in-project true --local
           poetry install
 
+      # Patch 1.0.0 added stat text rules (such as soul_entrapment_soul_name)
+      # that PyPoE doesn't know yet, and PyPoE stops on the first one it meets.
+      # This makes it skip unknown rules with a warning instead. Only the stat
+      # lines that use those rules are affected.
+      - name: Let PyPoE skip text rules it doesn't know yet
+        run: |
+          python - <<'EOF'
+          import pathlib, re, sys
+          p = pathlib.Path("PyPoE/poe/file/translations.py")
+          s = p.read_text(encoding="utf-8")
+          pattern = re.compile(
+              r"raise TypeError\(\s*"
+              r"f'Encountered unrecognized quantifier \"\{partial\}\" while '\s*"
+              r"\"reading translation file\. Add in PyPoE/poe/translations\.py\.\"\s*\)"
+          )
+          new = "warnings.warn(f'Skipping unrecognized quantifier \"{partial}\"', TranslationWarning)"
+          s, count = pattern.subn(lambda m: new, s, count=1)
+          if count:
+              p.write_text(s, encoding="utf-8")
+              print("Patched: unknown text rules now give a warning instead of stopping the export.")
+          else:
+              print("Nothing to patch: this part of PyPoE has changed and may already handle it.")
+          EOF
+
       - name: Update the PoE2 data schema
         if: ${{ inputs.update_schema }}
         run: poetry run pypoe_schema_import --poe2 -a poe2
