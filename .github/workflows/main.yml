@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       gem_name:
-        description: "Gem name exactly as it appears in game"
+        description: "Gem or granted skill name exactly as it appears in game"
         required: true
         default: "Soul Extraction"
       update_schema:
@@ -61,6 +61,12 @@ jobs:
       # 2. The item exporter leaves out every active skill gem ("Skills are not
       #    supported 100% yet"). It is switched back on for active skill gems so
       #    the gem's {{Item}} page, skill data included, can be exported.
+      # 3. Items on PyPoE's skip list (such as Soulrend, granted by Rending
+      #    Staff) are exported anyway when you ask for them by name.
+      # 4. Skills with a second set of stats (such as a projectile hit plus a
+      #    damage over time debuff) were skipped entirely. Their main set of
+      #    stats is now exported; the second set has to be added by hand, the
+      #    way the wiki's Essence Drain page does it.
       - name: Patch PyPoE for this export
         run: |
           python - <<'EOF'
@@ -87,10 +93,22 @@ jobs:
               r'(# Skills are not supported 100% yet\n)[ \t]*"Active Skill Gem",\n', r"\1", s, count=1
           )
           if count:
-              p.write_text(s, encoding="utf-8")
               print("Patched: the item exporter now includes active skill gems.")
           else:
               print("Skill gems: nothing to patch, this part of PyPoE has changed.")
+
+          s, count = re.subn(
+              r"items = \[\s*base_item_type for base_item_type in items if not self\._in_skip_list\(base_item_type\)\s*\]",
+              "items = list(items)", s, count=1,
+          )
+          print("Patched: items asked for by name are exported even if PyPoE skips them."
+                if count else "Skip list: nothing to patch, this part of PyPoE has changed.")
+
+          s, count = re.subn(r'if ge\["AdditionalStatSets"\] or additional:', "if False:", s, count=1)
+          print("Patched: skills with a second set of stats export their main set."
+                if count else "Stat sets: nothing to patch, this part of PyPoE has changed.")
+
+          p.write_text(s, encoding="utf-8")
           EOF
 
       - name: Update the PoE2 data schema
