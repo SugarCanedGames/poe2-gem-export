@@ -107,21 +107,14 @@ jobs:
 
       # With no game install on the runner, PyPoE asks GGG's PoE2 patch server
       # where the current game files are and downloads what it needs from there.
-      # Two exports run:
-      # - the item export gives the full gem page ({{Item ...}}), the format
-      #   the wiki uses for gem pages;
-      # - the skill export gives the skill data alone ({{Skill ...}}), as a
-      #   backup and a cross-check.
+      # The item export gives the full gem page ({{Item ...}}), skill data
+      # included, in the format the wiki uses for gem pages.
       - name: Export the gem page
         run: |
           set -o pipefail
-          status=0
           poetry run pypoe_exporter poe2wiki items item name "$GEM_NAME" --print --write 2>&1 \
-            | tee "$RUNNER_TEMP/item-export.log" || status=1
-          poetry run pypoe_exporter poe2wiki skill by_name "$GEM_NAME" --allow-skill-gems --print --write 2>&1 \
-            | tee "$RUNNER_TEMP/skill-export.log" || status=1
+            | tee "$RUNNER_TEMP/item-export.log"
           ls -la "$GITHUB_WORKSPACE/export-out"
-          exit $status
 
       - name: Upload the page
         if: ${{ always() }}
@@ -136,16 +129,14 @@ jobs:
       - name: Report the error
         if: failure()
         run: |
+          log="$RUNNER_TEMP/item-export.log"
+          [ -f "$log" ] || exit 0
           clean() { sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r//g'; }
-          for name in item skill; do
-            log="$RUNNER_TEMP/$name-export.log"
-            [ -f "$log" ] || continue
-            msg=$(tail -n 30 "$log" | clean | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-            echo "::error title=$name export (last 30 lines of its log)::${msg}"
-            {
-              echo "### $name export log (last 80 lines)"
-              echo '```'
-              tail -n 80 "$log" | clean
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          done
+          msg=$(tail -n 40 "$log" | clean | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Export failed (last 40 lines of the log)::${msg}"
+          {
+            echo '### Export failed (last 80 lines of the log)'
+            echo '```'
+            tail -n 80 "$log" | clean
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
