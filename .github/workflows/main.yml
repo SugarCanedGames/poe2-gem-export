@@ -128,18 +128,42 @@ jobs:
       # The item export gives the full gem page ({{Item ...}}), skill data
       # included, in the format the wiki uses for gem pages.
       - name: Export the gem page
+        id: export
         run: |
           set -o pipefail
           poetry run pypoe_exporter poe2wiki items item name "$GEM_NAME" --print --write 2>&1 \
             | tee "$RUNNER_TEMP/item-export.log"
           ls -la "$GITHUB_WORKSPACE/export-out"
 
+          src=$(find "$GITHUB_WORKSPACE/export-out" -maxdepth 1 -name '*.txt' | head -n 1)
+          if [ -z "$src" ]; then
+            echo "::error title=No page was exported::PyPoE finished but wrote no page. Check the gem name, and the log above."
+            exit 1
+          fi
+
+          # Plain file name for the download, e.g. "Soulrend wiki.txt".
+          safe=$(printf '%s' "$GEM_NAME" | tr -c 'A-Za-z0-9 ._-' '_')
+          mkdir -p "$GITHUB_WORKSPACE/page"
+          page="$GITHUB_WORKSPACE/page/$safe wiki.txt"
+          cp "$src" "$page"
+          echo "file=$page" >> "$GITHUB_OUTPUT"
+
+          # Also show the page on the run's summary, ready to copy.
+          {
+            echo "### $GEM_NAME"
+            echo "Copy the page below, or download \"$safe wiki.txt\" from the Artifacts list."
+            echo '````'
+            cat "$page"
+            echo
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # archive: false uploads the page as a plain .txt file instead of a zip.
       - name: Upload the page
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: poe2-wiki-export
-          path: export-out/
+          path: ${{ steps.export.outputs.file }}
+          archive: false
           if-no-files-found: error
 
       # Step logs are only visible to signed-in users, but annotations and the
